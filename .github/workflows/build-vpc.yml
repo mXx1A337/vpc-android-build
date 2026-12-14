@@ -170,20 +170,38 @@ jobs:
         env:
           VPCDIR: ${{ steps.src.outputs.vpc }}
         run: |
-          set -e
+          set -euo pipefail
           cd "$VPCDIR"
-          # 老 Valve 源码在较新 GCC 上缺少标准头，注入兼容头
-          sed -i 's|^CFLAGS=-std=c++11|CFLAGS=-include cstdint -include cstdio -include cstring -std=c++11|' Makefile
+          # 关键：删除仓库自带的旧 vpc 二进制，防止验证阶段误用旧版（旧版不含 Android 生成器）
+          rm -f obj/Linux/release/vpc ../../devtools/bin/vpc_linux
+          # 防御：确保 Android 生成器源文件确实在 Makefile 编译列表里
+          python3 - <<'PY'
+          p='Makefile'
+          s=open(p,encoding='utf-8',errors='ignore').read()
+          if 'projectgenerator_android.cpp' not in s:
+              s=s.replace('main.cpp \\\n','main.cpp \\\n\tprojectgenerator_android.cpp \\\n',1)
+              open(p,'w',encoding='utf-8',errors='ignore').write(s)
+              print('INJECTED projectgenerator_android.cpp into Makefile')
+          else:
+              print('Makefile already lists projectgenerator_android.cpp')
+          PY
+          # 老 Valve 源码在 GCC 11 下缺标准头：注入兼容头
+          sed -i 's|^CFLAGS=-std=c++11|CFLAGS=-include cstdint -include cstddef -include cstdio -include cstring -include cstdarg -include algorithm -include limits -std=c++11|' Makefile
           echo "--- CFLAGS line ---"
           grep '^CFLAGS=' Makefile | head -1
+          echo "--- android generator listed? ---"
+          grep -n 'projectgenerator_android.cpp' Makefile || echo "MISSING!"
           echo "--- building with $(nproc) jobs ---"
-          make -j"$(nproc)" CFG=Release 2>&1 | tee /tmp/vpc-build.log || {
-            echo "::error::make failed; last 80 lines:"
-            tail -80 /tmp/vpc-build.log
+          if ! make -j"$(nproc)" CFG=Release > /tmp/vpc-build.log 2>&1; then
+            echo "================ BUILD FAILED ================"
+            echo "--- compiler errors (grep) ---"
+            grep -iE 'error:|fatal error|undefined reference|cannot find' /tmp/vpc-build.log | head -120 || true
+            echo "--- last 120 lines ---"
+            tail -120 /tmp/vpc-build.log
             exit 1
-          }
-          echo "--- built binaries ---"
-          ls -la obj/Linux/release/vpc ../../devtools/bin/vpc_linux 2>/dev/null || true
+          fi
+          echo "================ BUILD OK ================"
+          ls -la obj/Linux/release/vpc
 
       # ---------------------------------------------------------------
       # 6. 验证二进制确实带 Android 生成器
@@ -192,17 +210,26 @@ jobs:
         env:
           VPCDIR: ${{ steps.src.outputs.vpc }}
         run: |
-          set -e
+          set -euo pipefail
           BIN="$VPCDIR/obj/Linux/release/vpc"
-          [ -f "$BIN" ] || BIN="$VPCDIR/../../devtools/bin/vpc_linux"
+          if [ ! -f "$BIN" ]; then
+            echo "::error::New vpc binary not found at $BIN (build did not produce it)"
+            exit 1
+          fi
           echo "BIN=$BIN"
           file "$BIN"
           echo "--- android strings ---"
-          strings "$BIN" | grep -E 'android\.def|GetAndroidProjectGenerator|project\.properties|AndroidManifest' | sort -u
+          STRINGS=$(strings "$BIN")
+          echo "$STRINGS" | grep -E 'android\.def|GetAndroidProjectGenerator|project\.properties|AndroidManifest|androidproj' | sort -u || true
           echo "--- assert ---"
-          strings "$BIN" | grep -q 'android.def' || { echo "::error::android.def not compiled in"; exit 1; }
-          strings "$BIN" | grep -q 'GetAndroidProjectGenerator' || { echo "::warning::GetAndroidProjectGenerator symbol stripped (optimized build), checking android.def only"; }
-          echo "VERIFY_OK"
+          if ! echo "$STRINGS" | grep -q 'android\.def'; then
+            echo "::error::android.def not compiled in. Diagnostics:"
+            echo "  object file present? $(ls -la $VPCDIR/obj/Linux/release/*android* 2>/dev/null || echo NO)"
+            echo "  source compiled? $(grep -c projectgenerator_android.cpp $VPCDIR/Makefile) mentions in Makefile"
+            echo "  binary size: $(stat -c%s "$BIN") bytes"
+            exit 1
+          fi
+          echo "VERIFY_OK: android.def compiled into fresh binary"
 
       # ---------------------------------------------------------------
       # 7. 实测：用新 VPC 生成 androidarm64 工程（best-effort）
@@ -214,8 +241,7 @@ jobs:
         continue-on-error: true
         run: |
           cd "$SRCROOT"
-          BIN="$VPCDIR/../../devtools/bin/vpc_linux"
-          [ -f "$BIN" ] || BIN="$VPCDIR/obj/Linux/release/vpc"
+          BIN="$VPCDIR/obj/Linux/release/vpc"
           # 最小测试工程
           mkdir -p _vpc_smoke
           cat > _vpc_smoke/smoke.vpc <<'EOF'
@@ -238,8 +264,7 @@ jobs:
         run: |
           set -e
           mkdir -p out
-          cp "$VPCDIR/obj/Linux/release/vpc" out/vpc_android 2>/dev/null || \
-            cp "$VPCDIR/../../devtools/bin/vpc_linux" out/vpc_android
+          cp "$VPCDIR/obj/Linux/release/vpc" out/vpc_android
           cp "$SRCROOT/vpc_scripts/definitions/android.def" out/android.def
           cp "$VPCDIR/main.cpp" out/main.cpp.patched
           cp /tmp/vpc-build.log out/build.log 2>/dev/null || true
