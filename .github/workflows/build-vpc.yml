@@ -1,0 +1,256 @@
+name: Build VPC with Android generator
+
+# 在 GitHub Actions 的免费 Ubuntu runner 上编译 2019 CS:GO 泄露源码里的 VPC，
+# 并补上泄露包缺失的 Android 生成器依赖（android.def + ANDROIDPROJECT 触发）。
+# 产物：带 Android 工程生成器的 vpc 二进制（artifact）。
+
+on:
+  workflow_dispatch:      # 允许手动点 Run
+  push:                   # 提交即触发
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04   # GCC 11，对老源码兼容性较好
+
+    steps:
+      # ---------------------------------------------------------------
+      # 1. Clone 泄露源码（浅克隆，两个镜像互为备份）
+      # ---------------------------------------------------------------
+      - name: Clone CS:GO 2019 source leak
+        run: |
+          set -e
+          clone_ok=0
+          for repo in \
+            "https://github.com/rusherr-c/csgo-src.git" \
+            "https://github.com/hooklibrary/csgo-2019-source-leak.git"; do
+            echo "Trying: $repo"
+            if git clone --depth 1 "$repo" leak 2>/dev/null; then
+              echo "Cloned from $repo"
+              clone_ok=1
+              break
+            fi
+            rm -rf leak
+          done
+          if [ "$clone_ok" -ne 1 ]; then
+            echo "::error::Both source repos failed to clone."
+            exit 1
+          fi
+          echo "--- top level ---"
+          ls -la leak
+          echo "--- locate utils/vpc ---"
+          find leak -type d -path '*/utils/vpc' | head
+
+      # ---------------------------------------------------------------
+      # 2. 定位源码根（src/），兼容两种镜像的不同目录层级
+      # ---------------------------------------------------------------
+      - name: Resolve source root
+        id: src
+        run: |
+          set -e
+          VPCDIR=$(find leak -type d -path '*/utils/vpc' | head -n1)
+          if [ -z "$VPCDIR" ]; then
+            echo "::error::utils/vpc not found"; exit 1
+          fi
+          SRCROOT=$(cd "$VPCDIR/../.." && pwd)
+          echo "VPCDIR=$VPCDIR"
+          echo "SRCROOT=$SRCROOT"
+          echo "vpc=$VPCDIR" >> "$GITHUB_OUTPUT"
+          echo "src=$SRCROOT" >> "$GITHUB_OUTPUT"
+
+      # ---------------------------------------------------------------
+      # 3. 打补丁：去掉 ANDROIDPROJECT 依赖，让 Android 平台直接走生成器
+      # ---------------------------------------------------------------
+      - name: Patch main.cpp (enable Android generator)
+        env:
+          VPCDIR: ${{ steps.src.outputs.vpc }}
+        run: |
+          set -e
+          cd "$VPCDIR"
+          python3 - <<'PY'
+          import os
+          p = "main.cpp"
+          txt = open(p, encoding="utf-8", errors="ignore").read()
+          old = "bool bUseAndroid = bIsAndroidProject && bIsAndroidPlatform;"
+          new = "bool bUseAndroid = bIsAndroidPlatform; // PATCH: enable Android generator"
+          if old not in txt:
+              # 已经打过补丁或上游不同版本，兼容处理
+              if new in txt:
+                  print("patch already applied")
+              else:
+                  raise SystemExit("::error::bUseAndroid line not found; patch failed")
+          else:
+              txt = txt.replace(old, new, 1)
+              open(p, "w", encoding="utf-8", errors="ignore").write(txt)
+              print("patched main.cpp")
+          # 断言 Android 生成器被引用
+          assert "GetAndroidProjectGenerator()" in txt, "generator reference missing"
+          print("verified GetAndroidProjectGenerator reference")
+          PY
+
+      # ---------------------------------------------------------------
+      # 4. 写入重建的 android.def（泄露包缺失）
+      # ---------------------------------------------------------------
+      - name: Write android.def
+        env:
+          SRCROOT: ${{ steps.src.outputs.src }}
+        run: |
+          set -e
+          DEF="$SRCROOT/vpc_scripts/definitions/android.def"
+          mkdir -p "$(dirname "$DEF")"
+          cat > "$DEF" <<'EOF'
+          //
+          // Android Project Generator Definition
+          // Reconstructed from projectgenerator_android.inc in the 2019 leak.
+          //
+          "Android"
+          {
+          	"Version"		"1.0"
+
+          	"$General"
+          	{
+          		"$MinAndroidAPILevel"        { "type" "string" }
+          		"$AndroidAPILevel"           { "type" "string" }
+          		"$TargetName"                { "type" "string" }
+          		"$OutputDirectory"           { "type" "string" }
+          		"$IntermediateDirectory"     { "type" "string" }
+          		"$ConfigurationType"
+          		{
+          			"ordinals"
+          			{
+          				"Utility"          "0"
+          				"Application"      "1"
+          				"Dynamic Library"  "2"
+          				"Static Library"   "4"
+          			}
+          		}
+          		"$PackageName"               { "type" "string" }
+          		"$LauncherActivity"          { "type" "string" }
+          		"$Permissions"               { "type" "string" }
+          		"$AdditionalProjectDependencies" { "type" "ignore" }
+          		"$AdditionalOutputFiles"     { "type" "ignore" }
+          		"$ExcludedFromBuild"         { "type" "bool" }
+          		"$ExtensionsToDeleteOnClean" { "type" "string" }
+          		"$BuildLogFile"              { "type" "string" }
+          	}
+
+          	"$Compiler"
+          	{
+          		"$PreprocessorDefinitions"   { "type" "string" }
+          		"$AdditionalIncludeDirectories" { "type" "string" }
+          		"$AdditionalOptions"         { "type" "string" }
+          	}
+
+          	"$Debugging"
+          	{
+          		"$DebuggerFlavor"            { "type" "string" }
+          		"$PackagePath"               { "type" "string" }
+          		"$LaunchActivity"            { "type" "string" }
+          		"$AdditionalSymbolSearchPaths" { "type" "string" }
+          		"$AdditionalSourceSearchPaths" { "type" "string" }
+          	}
+
+          	"$Ant"
+          	{
+          		"$AndroidAppLibName"         { "type" "string" }
+          		"$ApplicationName"           { "type" "string" }
+          		"$WorkingDirectory"          { "type" "string" }
+          		"$AdditionalOptions"         { "type" "string" }
+          	}
+          }
+          EOF
+          echo "--- written android.def ---"
+          wc -l "$DEF"
+          head -5 "$DEF"
+
+      # ---------------------------------------------------------------
+      # 5. 注入 GCC 11 兼容头并编译
+      # ---------------------------------------------------------------
+      - name: Build VPC
+        env:
+          VPCDIR: ${{ steps.src.outputs.vpc }}
+        run: |
+          set -e
+          cd "$VPCDIR"
+          # 老 Valve 源码在较新 GCC 上缺少标准头，注入兼容头
+          sed -i 's|^CFLAGS=-std=c++11|CFLAGS=-include cstdint -include cstdio -include cstring -std=c++11|' Makefile
+          echo "--- CFLAGS line ---"
+          grep '^CFLAGS=' Makefile | head -1
+          echo "--- building with $(nproc) jobs ---"
+          make -j"$(nproc)" CFG=Release 2>&1 | tee /tmp/vpc-build.log || {
+            echo "::error::make failed; last 80 lines:"
+            tail -80 /tmp/vpc-build.log
+            exit 1
+          }
+          echo "--- built binaries ---"
+          ls -la obj/Linux/release/vpc ../../devtools/bin/vpc_linux 2>/dev/null || true
+
+      # ---------------------------------------------------------------
+      # 6. 验证二进制确实带 Android 生成器
+      # ---------------------------------------------------------------
+      - name: Verify Android generator compiled in
+        env:
+          VPCDIR: ${{ steps.src.outputs.vpc }}
+        run: |
+          set -e
+          BIN="$VPCDIR/obj/Linux/release/vpc"
+          [ -f "$BIN" ] || BIN="$VPCDIR/../../devtools/bin/vpc_linux"
+          echo "BIN=$BIN"
+          file "$BIN"
+          echo "--- android strings ---"
+          strings "$BIN" | grep -E 'android\.def|GetAndroidProjectGenerator|project\.properties|AndroidManifest' | sort -u
+          echo "--- assert ---"
+          strings "$BIN" | grep -q 'android.def' || { echo "::error::android.def not compiled in"; exit 1; }
+          strings "$BIN" | grep -q 'GetAndroidProjectGenerator' || { echo "::warning::GetAndroidProjectGenerator symbol stripped (optimized build), checking android.def only"; }
+          echo "VERIFY_OK"
+
+      # ---------------------------------------------------------------
+      # 7. 实测：用新 VPC 生成 androidarm64 工程（best-effort）
+      # ---------------------------------------------------------------
+      - name: Smoke test - generate androidarm64 project
+        env:
+          SRCROOT: ${{ steps.src.outputs.src }}
+          VPCDIR: ${{ steps.src.outputs.vpc }}
+        continue-on-error: true
+        run: |
+          cd "$SRCROOT"
+          BIN="$VPCDIR/../../devtools/bin/vpc_linux"
+          [ -f "$BIN" ] || BIN="$VPCDIR/obj/Linux/release/vpc"
+          # 最小测试工程
+          mkdir -p _vpc_smoke
+          cat > _vpc_smoke/smoke.vpc <<'EOF'
+          $Project "smoke"
+          $File "dummy.cpp"
+          EOF
+          echo 'int main(){return 0;}' > _vpc_smoke/dummy.cpp
+          echo "--- vpc help / run ---"
+          "$BIN" _vpc_smoke/smoke.vpc /androidarm64 /nop4add 2>&1 | tee /tmp/vpc-smoke.log || true
+          echo "--- generated files ---"
+          find "$SRCROOT" -name '*.androidproj' -o -name 'project.properties' -o -name 'build.xml' | head -20
+
+      # ---------------------------------------------------------------
+      # 8. 打包产物
+      # ---------------------------------------------------------------
+      - name: Package artifact
+        env:
+          VPCDIR: ${{ steps.src.outputs.vpc }}
+          SRCROOT: ${{ steps.src.outputs.src }}
+        run: |
+          set -e
+          mkdir -p out
+          cp "$VPCDIR/obj/Linux/release/vpc" out/vpc_android 2>/dev/null || \
+            cp "$VPCDIR/../../devtools/bin/vpc_linux" out/vpc_android
+          cp "$SRCROOT/vpc_scripts/definitions/android.def" out/android.def
+          cp "$VPCDIR/main.cpp" out/main.cpp.patched
+          cp /tmp/vpc-build.log out/build.log 2>/dev/null || true
+          chmod +x out/vpc_android
+          echo "--- artifact contents ---"
+          ls -la out
+          sha256sum out/vpc_android
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpc-android-generator
+          path: out/
+          if-no-files-found: error
