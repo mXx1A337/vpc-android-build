@@ -117,6 +117,22 @@ jobs:
                   print("cpu_posix.cpp: sys/sysctl.h already guarded or absent")
           else:
               print("cpu_posix.cpp not found (upstream layout differs); skipping")
+
+          # iconv_t 在 glibc 上是 void*，源码用 `conv_t > 0` 做整数比较会编译失败。
+          # iconv_open 失败返回 (iconv_t)-1；用 `!= (iconv_t)-1` 是 POSIX 正确判定，
+          # 且在 iconv_t 为 int 的平台上同样成立。
+          for rel in ["tier1/strtools.cpp", "vstdlib/vstrtools.cpp"]:
+              fp = os.path.join(root, rel)
+              if not os.path.isfile(fp):
+                  print(f"{rel} not found; skipping"); continue
+              s = open(fp, encoding="utf-8", errors="ignore").read()
+              n = s.count("if ( conv_t > 0 )")
+              if n:
+                  s = s.replace("if ( conv_t > 0 )", "if ( conv_t != (iconv_t)-1 )")
+                  open(fp, "w", encoding="utf-8", errors="ignore").write(s)
+                  print(f"fixed {n} iconv comparisons in {rel}")
+              else:
+                  print(f"{rel}: no conv_t > 0 found (already fixed or differs)")
           PY
 
       # ---------------------------------------------------------------
