@@ -89,6 +89,37 @@ jobs:
           PY
 
       # ---------------------------------------------------------------
+      # 3b. 修复 Linux 编译期 sys/sysctl.h 缺失（BSD/OSX 头，glibc 无）
+      #     cpu_posix.cpp 无条件 include，但 sysctl() 调用被 #ifdef OSX 包着；
+      #     Linux 分支只读 /proc/cpuinfo，故可安全条件化该 include。
+      # ---------------------------------------------------------------
+      - name: Fix Linux-incompatible headers
+        env:
+          SRCROOT: ${{ steps.src.outputs.src }}
+        run: |
+          set -e
+          python3 - <<'PY'
+          import os
+          root = os.environ["SRCROOT"]
+          # 只处理真正会无条件触发的 cpu_posix.cpp
+          p = os.path.join(root, "tier0", "cpu_posix.cpp")
+          if os.path.isfile(p):
+              s = open(p, encoding="utf-8", errors="ignore").read()
+              if "#include <sys/sysctl.h>" in s:
+                  s = s.replace(
+                      "#include <sys/sysctl.h>",
+                      "#if defined(OSX) || defined(PLATFORM_OSX)\n#include <sys/sysctl.h>\n#endif",
+                      1,
+                  )
+                  open(p, "w", encoding="utf-8", errors="ignore").write(s)
+                  print("guarded sys/sysctl.h in cpu_posix.cpp")
+              else:
+                  print("cpu_posix.cpp: sys/sysctl.h already guarded or absent")
+          else:
+              print("cpu_posix.cpp not found (upstream layout differs); skipping")
+          PY
+
+      # ---------------------------------------------------------------
       # 4. 写入重建的 android.def（泄露包缺失）
       # ---------------------------------------------------------------
       - name: Write android.def
