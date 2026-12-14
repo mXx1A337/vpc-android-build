@@ -263,13 +263,20 @@ jobs:
             echo "::error::New vpc binary not found at $BIN (build did not produce it)"
             exit 1
           fi
+          set +e
+          strings "$BIN" > /tmp/vpc-strings.txt
+          set -e
           echo "BIN=$BIN"
           file "$BIN"
           echo "--- android strings ---"
-          STRINGS=$(strings "$BIN")
-          echo "$STRINGS" | grep -E 'android\.def|GetAndroidProjectGenerator|project\.properties|AndroidManifest|androidproj' | sort -u || true
+          grep -E 'android\.def|GetAndroidProjectGenerator|project\.properties|AndroidManifest|androidproj' /tmp/vpc-strings.txt | sort -u || true
           echo "--- assert ---"
-          if ! echo "$STRINGS" | grep -q 'android\.def'; then
+          # 注意：不要用 `echo | grep -q`！grep -q 命中即退出，上游继续写大管道会
+          # 收到 SIGPIPE (Broken pipe)，配合 pipefail 会让管道返回非 0 而误判失败。
+          # 直接对文件 grep -c，读完整输入再判断，避免该陷阱。
+          MATCH=$(grep -c 'android\.def' /tmp/vpc-strings.txt || true)
+          echo "android.def string count: $MATCH"
+          if [ "${MATCH:-0}" -eq 0 ]; then
             echo "::error::android.def not compiled in. Diagnostics:"
             echo "  object file present? $(ls -la $VPCDIR/obj/Linux/release/*android* 2>/dev/null || echo NO)"
             echo "  source compiled? $(grep -c projectgenerator_android.cpp $VPCDIR/Makefile) mentions in Makefile"
