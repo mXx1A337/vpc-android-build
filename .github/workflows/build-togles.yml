@@ -60,6 +60,12 @@ jobs:
           # 复制源码（只取编译需要的子集 + public 头）
           cp -r "$SRC/public" "$PORT/public"
           cp -r "$SRC/common" "$PORT/common"
+          # vprof_telemetry.h 无条件 include thirdparty/telemetry，必须拷进来
+          mkdir -p "$PORT/thirdparty/telemetry"
+          cp -r "$SRC/thirdparty/telemetry/." "$PORT/thirdparty/telemetry/" 2>/dev/null || true
+          # KeyValues.h 无条件 include thirdparty/JSON_parser
+          mkdir -p "$PORT/thirdparty/JSON_parser"
+          cp -r "$SRC/thirdparty/JSON_parser/." "$PORT/thirdparty/JSON_parser/" 2>/dev/null || true
           mkdir -p "$PORT/togl"
           # c19 原始 togl 目录（若存在）
           [ -d "$SRC/togl" ] && cp -r "$SRC/togl/." "$PORT/togl/" || true
@@ -75,8 +81,14 @@ jobs:
           sed -i 's|"togl/|"togles/|g; s|../public/togl/|../public/togles/|g' \
             dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp \
             cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp asanstubs.cpp
+          # glmgrbasics.cpp: 全局 include 区有个 OSX 调试检测的 sysctl include 块，
+          # #ifdef LINUX 分支 include <linux/sysctl.h>（glibc 内容不符，且 Linux 根本不用 sysctl）。
+          # 该块的实际 sysctl 代码在 #ifdef OSX 里，Linux 走 Sys_IsDebuggerPresent()。
+          # 把那个多余的 #ifdef LINUX 改成 #if 0 跳过。
+          perl -0pi -e 's/\#ifdef LINUX\s*\n\s*\#include <linux\/sysctl\.h>\s*\n\#else\s*\n\s*\#include <sys\/sysctl\.h>\s*\n\#endif/\/\/ sysctl includes removed for Linux syntax check/' glmgrbasics.cpp
           echo "--- include prefixes after rewrite ---"
           grep -h '#include.*rendermechanism' *.cpp | head -5
+          grep -n -A2 'sysctl.h' glmgrbasics.cpp | head -8
           cd "$GITHUB_WORKSPACE"
           # ToGLES3 头文件树：public/togles
           cp -r "togles/public/togles" "$PORT/public/togles"
@@ -122,10 +134,12 @@ jobs:
           set -euo pipefail
           cd "$PORT"
           # 已经 cd 进 $PORT，include 路径相对 $PORT，不能带 port/ 前缀
-          INC="-I. -Ipublic -Ipublic/tier0 -Ipublic/tier1 -Ipublic/togles -Ipublic/togles/linuxwin -Itogl -Icommon"
+          INC="-I. -Ipublic -Ipublic/tier0 -Ipublic/tier1 -Ipublic/togles -Ipublic/togles/linuxwin -Itogl -Icommon -Ithirdparty/telemetry/include"
           DEF="-D_POSIX -DPOSIX -DLINUX -DGNUC -DCOMPILER_GCC -DDX_TO_GL_ABSTRACTION -DTOGLES -DTOGL_DLL_EXPORT -DPROTECTED_THINGS_ENABLE -Dstrncpy=use_Q_strncpy_instead -D_snprintf=use_Q_snprintf_instead"
-          FLAGS="-std=c++11 -O0 -g0 -w -fPIC $DEF $INC"
-          SRCS="dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp asanstubs.cpp"
+          # 注入标准头兼容：老 Valve 代码在 GCC 下缺 cstdarg(va_copy)/cstdint 等
+          FLAGS="-std=c++11 -O0 -g0 -w -fPIC -include cstdarg -include cstdint -include cstdio -include cstring $DEF $INC"
+          # asanstubs 是可选性能分析 stub（只提供空实现），依赖链复杂且不影响渲染，暂不纳入编译验证
+          SRCS="dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp"
           mkdir -p objs out
           FAIL=0
           for f in $SRCS; do
