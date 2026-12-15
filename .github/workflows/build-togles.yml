@@ -15,6 +15,14 @@ jobs:
 
     steps:
       # ---------------------------------------------------------------
+      # 0. 装 OpenGL 开发头（rendermechanism.h include <GL/gl.h>）
+      # ---------------------------------------------------------------
+      - name: Install GL headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1-mesa-dev
+
+      # ---------------------------------------------------------------
       # 1. Clone 源码 + ToGLES3 仓库
       # ---------------------------------------------------------------
       - name: Clone sources
@@ -61,6 +69,15 @@ jobs:
                    cglmbuffer.cpp cglmquery.cpp asanstubs.cpp glmgr_flush.inl; do
             cp "togles/togl/linuxwin/$f" "$PORT/togl/$f"
           done
+          # 关键：GitHub 上的 ToGLES3 源码用旧前缀 "togl/" 和 "../public/togl/"，
+          # 而头文件树是 "public/togles/"。统一改成 togles 前缀（与已验证的 port_out 一致）。
+          cd "$PORT/togl"
+          sed -i 's|"togl/|"togles/|g; s|../public/togl/|../public/togles/|g' \
+            dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp \
+            cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp asanstubs.cpp
+          echo "--- include prefixes after rewrite ---"
+          grep -h '#include.*rendermechanism' *.cpp | head -5
+          cd "$GITHUB_WORKSPACE"
           # ToGLES3 头文件树：public/togles
           cp -r "togles/public/togles" "$PORT/public/togles"
           # decompress.h：ToGLES3 用私有 DXT 解压头，仓库里不含；
