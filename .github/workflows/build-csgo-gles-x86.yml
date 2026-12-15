@@ -1,9 +1,8 @@
-name: Build CS:GO 2019 GLES for Android (B-route)
+name: Build CS:GO 2019 GLES x86_64 (emulator native)
 
-# B 路线第一刀：同源混合树实验。
-# CS:GO 2019 与 CS:SO 同为 Source 引擎，骨架一致。
-# 以 CS:SO (waf+togles+Android+lib) 为基座，换入 CS:GO 的 cstrike15 游戏模块和引擎模块，
-# 尝试用 --togles 编译出 GLES Android 版。
+# B 路线第二个任务：编译 x86_64 原生版（模拟器直接跑，不靠 ARM 转译）。
+# 复用 build-csgo-gles.yml 的混合树合并策略，改跑 build-android-x86_64.sh。
+# 合法架构来自 scripts/waifulib/xcompile.py: valid_archs 含 x86_64。
 
 on:
   workflow_dispatch:
@@ -19,9 +18,9 @@ jobs:
           set -e
           git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git base
           git clone --depth 1 --branch csgo_legacy https://github.com/FJH03/cstrike19_src.git csgo2019
-          echo "base modules: $(ls base | wc -l), csgo modules: $(ls csgo2019/src | wc -l)"
+          echo "base: $(ls base | wc -l) modules, csgo: $(ls csgo2019/src | wc -l) modules"
 
-      - name: Merge CS:GO sources into CS:SO base (preserve wscript)
+      - name: Merge CS:GO sources (preserve wscript) + add x86_64 script
         run: |
           set -e
           python3 - <<'PY'
@@ -32,10 +31,8 @@ jobs:
             "unittests","video","vphysics",".github",".vscode","ivp","thirdparty"}
           SRC_EXT={".cpp",".h",".hpp",".inl",".c",".cc",".inc",".vpc",".txt",".res",
             ".kv",".vmt",".vdf",".proto",".fxc",".asm",".s"}
-          # 1) base = CS:SO (build system intact)
           if os.path.isdir(HY): shutil.rmtree(HY)
           shutil.copytree(BASE, HY)
-          # 2) overlay CS:GO source files only (NEVER touch wscript)
           n=0
           for root,dirs,files in os.walk(CSGO):
             rel=os.path.relpath(root,CSGO); top=rel.split(os.sep)[0]
@@ -46,7 +43,6 @@ jobs:
               if os.path.splitext(f)[1].lower() not in SRC_EXT: continue
               shutil.copy2(os.path.join(root,f), os.path.join(dst_dir,f)); n+=1
           print("overlaid",n,"CS:GO source files")
-          # 3) verify every waf module still has wscript
           mods=['appframework','bitmap','choreoobjects','datacache','datamodel','dmxloader',
             'engine','filesystem','game/client','game/server','gameui','inputsystem','launcher',
             'launcher_main','materialsystem','mathlib','particles','scenefilecache','serverbrowser',
@@ -55,7 +51,7 @@ jobs:
             'vguimatsurface','video','vphysics','vpklib','vstdlib','vtf','togles']
           miss=[m for m in mods if not os.path.isfile(os.path.join(HY,m,'wscript'))]
           print("modules missing wscript:",len(miss),miss)
-          if miss: raise SystemExit("MERGE FAILED: wscript lost")
+          if miss: raise SystemExit("MERGE FAILED")
           # fix: NDK has no system libbz2; project has utils/bzip2 -> make check optional
           ws=os.path.join(HY,'wscript')
           s=open(ws,encoding='latin-1',errors='ignore').read()
@@ -63,8 +59,22 @@ jobs:
             s=s.replace("conf.check_cc(lib='bz2', mandatory=True)","conf.check_cc(lib='bz2', mandatory=False)")
             open(ws,'w',encoding='latin-1').write(s)
             print("bz2 check -> optional")
-          print("cstrike15 present:",os.path.isdir(os.path.join(HY,'game','client','cstrike15')))
-          print("panorama present:",os.path.isdir(os.path.join(HY,'panorama')))
+          # write x86_64 build script (join lines; avoid multi-line literal for YAML safety)
+          script=os.path.join(HY,'scripts','build-android-x86_64.sh')
+          lines=[
+            '#!/bin/sh',
+            'export ANDROID_NDK_HOME=$PWD/android-ndk-r10e/',
+            'export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"',
+            './waf configure -T release \\',
+            '  --prefix=Srceng-mod-launcher/android \\',
+            '  --android=x86_64,host,21 \\',
+            '  --target=../x86_64 \\',
+            '  --enable-opus --togles --disable-warns && \\',
+            './waf install --target=client,server,engine,GameUI,vgui2,vguimatsurface,vstdlib --strip',
+          ]
+          open(script,'w').write('\\n'.join(lines)+'\\n')
+          os.chmod(script,0o755)
+          print("x86_64 build script written")
           PY
 
       - name: Prepare NDK r10e + clang11
@@ -80,40 +90,45 @@ jobs:
             tar -xf clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
           fi
           git clone https://github.com/DMK95/Srceng-mod-launcher/ -b csso 2>/dev/null || true
-          echo "ANDROID_NDK_HOME=$PWD/android-ndk-r10e" >> "$GITHUB_ENV"
-          echo "$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin" >> "$GITHUB_PATH"
+          echo "NDK x86_64 STL: $(ls android-ndk-r10e/sources/cxx-stl/gnu-libstdc++/4.9/libs/x86_64 2>/dev/null | head -5)"
 
-      - name: Configure with waifu/waf (python3)
+      - name: Configure x86_64 with togles
         working-directory: hybrid
         run: |
           set -o pipefail
-          head -3 waf
-          python3 ./waf --version 2>&1 | head -3 || true
-          # wscript 硬编码 game/client、game/server 等模块路径（已换成 CS:GO 的 cstrike15），
-          # 无需 --build-game；--build-games 只影响游戏资源，此处不指定。
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
           python3 ./waf configure -T release \
             --prefix=Srceng-mod-launcher/android \
-            --android=aarch64,host,21 --target=../aarch64 \
-            --enable-opus --togles --disable-warns 2>&1 | tee /tmp/configure.log || true
+            --android=x86_64,host,21 --target=../x86_64 \
+            --enable-opus --togles --disable-warns 2>&1 | tee /tmp/configure-x86.log || true
           echo "=== configure tail ==="
-          tail -80 /tmp/configure.log
+          tail -80 /tmp/configure-x86.log
 
-      - name: Build attempt + diagnostics
+      - name: Build all (live log, bounded)
         working-directory: hybrid
         run: |
-          set -o pipefail
-          python3 ./waf install --target=client,server,engine,GameUI,vgui2,vguimatsurface,vstdlib --strip 2>&1 | tee /tmp/build.log || true
-          echo "=== build errors (first 80) ==="
-          grep -iE 'error|fatal|not found|undefined|cannot' /tmp/build.log | head -80 || true
-          echo "=== build tail ==="
-          tail -80 /tmp/build.log
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
+          # 关键改进：日志直接实时输出到 Actions（tee 同时存文件）。
+          # 即使超时被杀，Actions 日志里已有全部编译进度和错误，不再丢失。
+          # 用 timeout 主动收尾，留 5 分钟做后续 grep/上传。
+          set +e
+          timeout 1800 python3 ./waf build -j4 2>&1 | tee /tmp/build-x86.log
+          echo "BUILD_EXIT=${PIPESTATUS[0]}"
+          set -e
+          echo "=== errors (first 150, from live log) ==="
+          grep -iE 'error:|fatal error|not found|undefined reference|cannot find' /tmp/build-x86.log | head -150 || true
+          echo "=== tail ==="
+          tail -60 /tmp/build-x86.log
           echo "=== produced .so ==="
-          find . -name '*.so' -newer wscript 2>/dev/null | head -60 || true
+          find . -path '*x86_64*' -name '*.so' 2>/dev/null | head -60 || true
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: csgo-gles-mixed-build
+          name: csgo-gles-x86-build
           path: |
-            /tmp/configure.log
-            /tmp/build.log
+            /tmp/configure-x86.log
+            /tmp/build-x86.log
           if-no-files-found: warn
