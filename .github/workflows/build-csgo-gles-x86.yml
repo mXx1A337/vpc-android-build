@@ -1,0 +1,121 @@
+name: Build CS:GO 2019 GLES x86_64 (emulator native)
+
+# B 路线第二个任务：编译 x86_64 原生版（模拟器直接跑，不靠 ARM 转译）。
+# 复用 build-csgo-gles.yml 的混合树合并策略，改跑 build-android-x86_64.sh。
+# 合法架构来自 scripts/waifulib/xcompile.py: valid_archs 含 x86_64。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone both source trees
+        run: |
+          set -e
+          git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git base
+          git clone --depth 1 --branch csgo_legacy https://github.com/FJH03/cstrike19_src.git csgo2019
+          echo "base: $(ls base | wc -l) modules, csgo: $(ls csgo2019/src | wc -l) modules"
+
+      - name: Merge CS:GO sources (preserve wscript) + add x86_64 script
+        run: |
+          set -e
+          python3 - <<'PY'
+          import os, shutil
+          CSGO="csgo2019/src"; BASE="base"; HY="hybrid"
+          KEEP_DIRS={"togles","scripts","app","gameui","linux","linux_sdk","networksystem",
+            "replay","sdklauncher","sfmobjects","sourcevr","stub_steam","unicode",
+            "unittests","video","vphysics",".github",".vscode","ivp","thirdparty"}
+          SRC_EXT={".cpp",".h",".hpp",".inl",".c",".cc",".inc",".vpc",".txt",".res",
+            ".kv",".vmt",".vdf",".proto",".fxc",".asm",".s"}
+          if os.path.isdir(HY): shutil.rmtree(HY)
+          shutil.copytree(BASE, HY)
+          n=0
+          for root,dirs,files in os.walk(CSGO):
+            rel=os.path.relpath(root,CSGO); top=rel.split(os.sep)[0]
+            if top in KEEP_DIRS:
+              dirs[:]=[]; continue
+            dst_dir=os.path.join(HY,rel); os.makedirs(dst_dir,exist_ok=True)
+            for f in files:
+              if os.path.splitext(f)[1].lower() not in SRC_EXT: continue
+              shutil.copy2(os.path.join(root,f), os.path.join(dst_dir,f)); n+=1
+          print("overlaid",n,"CS:GO source files")
+          mods=['appframework','bitmap','choreoobjects','datacache','datamodel','dmxloader',
+            'engine','filesystem','game/client','game/server','gameui','inputsystem','launcher',
+            'launcher_main','materialsystem','mathlib','particles','scenefilecache','serverbrowser',
+            'soundemittersystem','studiorender','stub_steam','tier0','tier1','tier2','tier3',
+            'vgui2/matsys_controls','vgui2/src','vgui2/vgui_controls','vgui2/vgui_surfacelib',
+            'vguimatsurface','video','vphysics','vpklib','vstdlib','vtf','togles']
+          miss=[m for m in mods if not os.path.isfile(os.path.join(HY,m,'wscript'))]
+          print("modules missing wscript:",len(miss),miss)
+          if miss: raise SystemExit("MERGE FAILED")
+          # write x86_64 build script (join lines; avoid multi-line literal for YAML safety)
+          script=os.path.join(HY,'scripts','build-android-x86_64.sh')
+          lines=[
+            '#!/bin/sh',
+            'export ANDROID_NDK_HOME=$PWD/android-ndk-r10e/',
+            'export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"',
+            './waf configure -T release \\',
+            '  --prefix=Srceng-mod-launcher/android \\',
+            '  --android=x86_64,host,21 \\',
+            '  --target=../x86_64 \\',
+            '  --enable-opus --togles --disable-warns && \\',
+            './waf install --target=client,server,engine,GameUI,vgui2,vguimatsurface,vstdlib --strip',
+          ]
+          open(script,'w').write('\\n'.join(lines)+'\\n')
+          os.chmod(script,0o755)
+          print("x86_64 build script written")
+          PY
+
+      - name: Prepare NDK r10e + clang11
+        working-directory: hybrid
+        run: |
+          set -e
+          if [ ! -d android-ndk-r10e ]; then
+            wget -q https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
+            unzip -q android-ndk-r10e-linux-x86_64.zip
+          fi
+          if [ ! -d clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04 ]; then
+            wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+            tar -xf clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          fi
+          git clone https://github.com/DMK95/Srceng-mod-launcher/ -b csso 2>/dev/null || true
+          echo "NDK x86_64 STL: $(ls android-ndk-r10e/sources/cxx-stl/gnu-libstdc++/4.9/libs/x86_64 2>/dev/null | head -5)"
+
+      - name: Configure x86_64 with togles
+        working-directory: hybrid
+        run: |
+          set -o pipefail
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
+          python3 ./waf configure -T release \
+            --prefix=Srceng-mod-launcher/android \
+            --android=x86_64,host,21 --target=../x86_64 \
+            --enable-opus --togles --disable-warns 2>&1 | tee /tmp/configure-x86.log || true
+          echo "=== configure tail ==="
+          tail -80 /tmp/configure-x86.log
+
+      - name: Build x86_64 + diagnostics
+        working-directory: hybrid
+        run: |
+          set -o pipefail
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
+          python3 ./waf install --target=client,server,engine,GameUI,vgui2,vguimatsurface,vstdlib --strip 2>&1 | tee /tmp/build-x86.log || true
+          echo "=== errors (first 80) ==="
+          grep -iE 'error|fatal|not found|undefined|cannot' /tmp/build-x86.log | head -80 || true
+          echo "=== tail ==="
+          tail -80 /tmp/build-x86.log
+          echo "=== produced .so (x86_64) ==="
+          find . -path '*x86_64*' -name '*.so' 2>/dev/null | head -60 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csgo-gles-x86-build
+          path: |
+            /tmp/configure-x86.log
+            /tmp/build-x86.log
+          if-no-files-found: warn
