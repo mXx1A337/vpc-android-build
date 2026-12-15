@@ -174,18 +174,11 @@ jobs:
           		"$PackageName"               { "type" "string" }
           		"$LauncherActivity"          { "type" "string" }
           		"$Permissions"               { "type" "string" }
-          		"$AdditionalProjectDependencies" { "type" "ignore" }
-          		"$AdditionalOutputFiles"     { "type" "ignore" }
-          		"$ExcludedFromBuild"         { "type" "bool" }
-          		"$ExtensionsToDeleteOnClean" { "type" "string" }
-          		"$BuildLogFile"              { "type" "string" }
           	}
 
           	"$Compiler"
           	{
           		"$PreprocessorDefinitions"   { "type" "string" }
-          		"$AdditionalIncludeDirectories" { "type" "string" }
-          		"$AdditionalOptions"         { "type" "string" }
           	}
 
           	"$Debugging"
