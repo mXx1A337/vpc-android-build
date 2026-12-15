@@ -86,6 +86,38 @@ jobs:
           # 断言 Android 生成器被引用
           assert "GetAndroidProjectGenerator()" in txt, "generator reference missing"
           print("verified GetAndroidProjectGenerator reference")
+
+          # 允许 Android 生成器接受 per-file 编译配置：
+          # client 工程脚本(如 client_cstrike15_inc.vpc)用了 per-file $Compiler/$General，
+          # 而 Android 生成器默认 m_bPerFileCompileConfig=false 会报
+          # "per-file compile configuration not allowed"。改为 true 才能解析完整 client 工程。
+          old2 = """\t\tm_pProjectGenerator = GetAndroidProjectGenerator();
+\t\t// We do not support any kind of per-file
+        // compile options because we leverage ANT to build android projects.
+\t\tm_bPerFileCompileConfig = false;"""
+          new2 = """\t\tm_pProjectGenerator = GetAndroidProjectGenerator();
+\t\t// PATCH: allow per-file compile config so full client .vpc can be parsed.
+\t\tm_bPerFileCompileConfig = true;"""
+          idx_android = txt.find("else if ( bUseAndroid )")
+          android_block = txt[idx_android:idx_android+400] if idx_android >= 0 else ""
+          if old2 in txt:
+              txt = txt.replace(old2, new2, 1)
+              open(p, "w", encoding="utf-8", errors="ignore").write(txt)
+              print("patched Android generator to allow per-file compile config")
+          elif "PATCH: allow per-file" in android_block:
+              print("per-file config patch already applied")
+          else:
+              # 兜底：直接在 bUseAndroid 块内把 false 改成 true
+              import re as _re
+              if idx_android >= 0 and "m_bPerFileCompileConfig = false;" in android_block:
+                  head = txt[:idx_android]
+                  tail = txt[idx_android:]
+                  tail = tail.replace("m_bPerFileCompileConfig = false;", "m_bPerFileCompileConfig = true; // PATCH: allow per-file", 1)
+                  txt = head + tail
+                  open(p, "w", encoding="utf-8", errors="ignore").write(txt)
+                  print("patched per-file config via fallback (in bUseAndroid block)")
+              else:
+                  print("WARNING: per-file config patch target not found (upstream differs)")
           PY
 
       # ---------------------------------------------------------------
