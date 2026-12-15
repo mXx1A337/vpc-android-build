@@ -98,22 +98,22 @@ jobs:
           echo "=== configure tail ==="
           tail -80 /tmp/configure.log
 
-      - name: Build all (live log, bounded)
+      - name: Build tier0 (fast single-module probe)
         working-directory: hybrid
         run: |
           export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
           export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
-          # 日志实时输出到 Actions；timeout 主动收尾，避免 runner 回收导致日志丢失
+          # 先只编底层小模块 tier0，几分钟内出结果，快速暴露源码/工具链问题
           set +e
-          timeout 1800 python3 ./waf build -j4 2>&1 | tee /tmp/build.log
+          timeout 1200 python3 ./waf build -j4 -p --targets=tier0 2>&1 | tee /tmp/build.log
           echo "BUILD_EXIT=${PIPESTATUS[0]}"
           set -e
           echo "=== errors (first 150) ==="
           grep -iE 'error:|fatal error|not found|undefined reference|cannot find' /tmp/build.log | head -150 || true
           echo "=== tail ==="
           tail -60 /tmp/build.log
-          echo "=== produced .so ==="
-          find . -path '*arm64-v8a*' -name '*.so' 2>/dev/null | head -60 || true
+          echo "=== tier0 .so ==="
+          find . -path '*arm64-v8a*' -name '*.so' 2>/dev/null | grep -i tier0 | head -20 || true
 
       - uses: actions/upload-artifact@v4
         if: always()
