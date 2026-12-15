@@ -1,0 +1,61 @@
+name: Build CS:GO 2019 GLES for Android (B-route)
+
+# B 路线主流水线：
+# 1. clone FJH03/cstrike19_src (CS:GO 2019 源码, csgo_legacy)
+# 2. clone CS:SO 的 waf + --togles 安卓工具链作参照
+# 3. 探明源码结构 / 构建可行性，为"把 CS:GO 源码接上 waf"铺路
+# 第一步先做侦察 + 尝试配置，产出诊断报告。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  recon:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone CS:GO 2019 source (FJH03)
+        run: |
+          set -e
+          git clone --depth 1 --branch csgo_legacy https://github.com/FJH03/cstrike19_src.git csgo2019
+          echo "=== top level ==="
+          ls -la csgo2019 | head -50
+          echo "=== src top ==="
+          ls csgo2019/src | head -80 || true
+          echo "=== build markers ==="
+          find csgo2019 -maxdepth 3 \( -name wscript -o -name '*.vpc' -o -name 'build*.sh' \) | head -40 || true
+
+      - name: Clone CS:SO waf+togles toolchain reference
+        run: |
+          set -e
+          git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git csso
+          echo "=== csso wscript togles options ==="
+          grep -nE 'togles|android|aarch64|x86' csso/wscript | head -40 || true
+          echo "=== csso build scripts ==="
+          ls csso/scripts
+          echo "=== csso togles dir ==="
+          ls csso/togles/linuxwin | head -30
+
+      - name: Compare source layouts
+        run: |
+          echo "=== CS:GO 2019 game logic dirs ==="
+          find csgo2019/src -maxdepth 2 -type d | grep -iE 'client|server|engine|togl|game' | head -40 || true
+          echo "=== CS:SO game logic dirs ==="
+          find csso -maxdepth 1 -type d | grep -iE 'client|server|engine|togl|game' | head -40 || true
+          echo "=== key source presence in CS:GO ==="
+          for f in cstrike15 client_cstrike15 engine dx9asmtogl2 glmgr; do
+            echo "-- $f --"
+            find csgo2019/src -iname "*${f}*" | head -10 || true
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csgo2019-gles-recon
+          path: |
+            csgo2019/README.md
+            csgo2019/PROGRESS.md
+            csgo2019/X64_PORT.md
+            csso/wscript
+            csso/scripts/build-android-aarch64.sh
+          if-no-files-found: warn
