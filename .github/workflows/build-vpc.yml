@@ -286,27 +286,43 @@ jobs:
           echo "VERIFY_OK: android.def compiled into fresh binary"
 
       # ---------------------------------------------------------------
-      # 7. 实测：用新 VPC 生成 androidarm64 工程（best-effort）
+      # 7. 用新 VPC 生成 androidarm64 工程骨架（best-effort）
+      #    VPC 从 cwd 向上找 vpc_scripts，故必须在源码根运行。
+      #    +client 选中 client 工程，/androidarm64 选平台，/mksln 出解决方案。
       # ---------------------------------------------------------------
-      - name: Smoke test - generate androidarm64 project
+      - name: Generate androidarm64 project files
         env:
           SRCROOT: ${{ steps.src.outputs.src }}
           VPCDIR: ${{ steps.src.outputs.vpc }}
         continue-on-error: true
         run: |
+          set -o pipefail
           cd "$SRCROOT"
           BIN="$VPCDIR/obj/Linux/release/vpc"
-          # 最小测试工程
+
+          echo "=== Step A: minimal smoke project (validate generator path) ==="
           mkdir -p _vpc_smoke
           cat > _vpc_smoke/smoke.vpc <<'EOF'
           $Project "smoke"
           $File "dummy.cpp"
           EOF
           echo 'int main(){return 0;}' > _vpc_smoke/dummy.cpp
-          echo "--- vpc help / run ---"
-          "$BIN" _vpc_smoke/smoke.vpc /androidarm64 /nop4add 2>&1 | tee /tmp/vpc-smoke.log || true
-          echo "--- generated files ---"
-          find "$SRCROOT" -name '*.androidproj' -o -name 'project.properties' -o -name 'build.xml' | head -20
+          "$BIN" +smoke /androidarm64 /nop4add 2>&1 | tee /tmp/vpc-smoke.log || true
+          echo "--- smoke generated files ---"
+          find "$SRCROOT" -name '*.androidproj' | head -20 || true
+
+          echo "=== Step B: real client project (androidarm64) ==="
+          "$BIN" +client /androidarm64 /nop4add /mksln csgo_android 2>&1 | tee /tmp/vpc-client.log || true
+          echo "--- runtime diagnostics (first 60 lines) ---"
+          grep -iE 'definition:|source path|error|warning|writing|create' /tmp/vpc-client.log | head -60 || true
+          echo "--- tail ---"
+          tail -30 /tmp/vpc-client.log || true
+
+          echo "=== Generated Android project artifacts ==="
+          find "$SRCROOT" \( -name '*.androidproj' -o -name 'project.properties' -o -name 'build.xml' -o -name 'AndroidManifest.xml' -o -name 'csgo_android.sln' \) \
+            -not -path '*/leak/*/android_*' 2>/dev/null | sort | tee /tmp/vpc-generated-files.txt
+          echo "--- count ---"
+          wc -l /tmp/vpc-generated-files.txt
 
       # ---------------------------------------------------------------
       # 8. 打包产物
@@ -322,10 +338,24 @@ jobs:
           cp "$SRCROOT/vpc_scripts/definitions/android.def" out/android.def
           cp "$VPCDIR/main.cpp" out/main.cpp.patched
           cp /tmp/vpc-build.log out/build.log 2>/dev/null || true
+          cp /tmp/vpc-client.log out/vpc-client.log 2>/dev/null || true
+          cp /tmp/vpc-smoke.log out/vpc-smoke.log 2>/dev/null || true
+          cp /tmp/vpc-generated-files.txt out/generated-files.txt 2>/dev/null || true
+          # 打包真正生成的 Android 工程文件（保持相对路径）
+          if [ -f /tmp/vpc-generated-files.txt ]; then
+            while IFS= read -r f; do
+              [ -f "$f" ] || continue
+              rel="${f#$SRCROOT/}"
+              mkdir -p "out/generated/$(dirname "$rel")"
+              cp "$f" "out/generated/$rel"
+            done < /tmp/vpc-generated-files.txt
+          fi
           chmod +x out/vpc_android
           echo "--- artifact contents ---"
-          ls -la out
+          find out -type f | sort
           sha256sum out/vpc_android
+          echo "--- generated project count ---"
+          find out/generated -type f 2>/dev/null | wc -l
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
