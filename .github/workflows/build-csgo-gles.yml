@@ -1,7 +1,9 @@
 name: Build CS:GO 2019 GLES for Android (B-route)
 
-# B 路线侦察：clone FJH03 CS:GO 源码 + CS:SO waf/togles 工具链，
-# 产出目录结构对比报告（写进 artifact），为"把 CS:GO 源码接上 waf"铺路。
+# B 路线第一刀：同源混合树实验。
+# CS:GO 2019 与 CS:SO 同为 Source 引擎，骨架一致。
+# 以 CS:SO (waf+togles+Android+lib) 为基座，换入 CS:GO 的 cstrike15 游戏模块和引擎模块，
+# 尝试用 --togles 编译出 GLES Android 版。
 
 on:
   workflow_dispatch:
@@ -9,71 +11,102 @@ on:
     branches: [ main, master ]
 
 jobs:
-  recon:
+  build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Clone CS:GO 2019 source (FJH03)
+      - name: Clone both source trees
         run: |
           set -e
+          git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git base
           git clone --depth 1 --branch csgo_legacy https://github.com/FJH03/cstrike19_src.git csgo2019
-          echo "cloned csgo2019"
+          echo "base modules: $(ls base | wc -l), csgo modules: $(ls csgo2019/src | wc -l)"
 
-      - name: Clone CS:SO waf+togles toolchain reference
+      - name: Merge CS:GO sources into CS:SO base (preserve wscript)
         run: |
           set -e
-          git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git csso
-          echo "cloned csso"
+          python3 - <<'PY'
+          import os, shutil
+          CSGO="csgo2019/src"; BASE="base"; HY="hybrid"
+          KEEP_DIRS={"togles","scripts","app","gameui","linux","linux_sdk","networksystem",
+            "replay","sdklauncher","sfmobjects","sourcevr","stub_steam","unicode",
+            "unittests","video","vphysics",".github",".vscode","ivp","thirdparty"}
+          SRC_EXT={".cpp",".h",".hpp",".inl",".c",".cc",".inc",".vpc",".txt",".res",
+            ".kv",".vmt",".vdf",".proto",".fxc",".asm",".s"}
+          # 1) base = CS:SO (build system intact)
+          if os.path.isdir(HY): shutil.rmtree(HY)
+          shutil.copytree(BASE, HY)
+          # 2) overlay CS:GO source files only (NEVER touch wscript)
+          n=0
+          for root,dirs,files in os.walk(CSGO):
+            rel=os.path.relpath(root,CSGO); top=rel.split(os.sep)[0]
+            if top in KEEP_DIRS:
+              dirs[:]=[]; continue
+            dst_dir=os.path.join(HY,rel); os.makedirs(dst_dir,exist_ok=True)
+            for f in files:
+              if os.path.splitext(f)[1].lower() not in SRC_EXT: continue
+              shutil.copy2(os.path.join(root,f), os.path.join(dst_dir,f)); n+=1
+          print("overlaid",n,"CS:GO source files")
+          # 3) verify every waf module still has wscript
+          mods=['appframework','bitmap','choreoobjects','datacache','datamodel','dmxloader',
+            'engine','filesystem','game/client','game/server','gameui','inputsystem','launcher',
+            'launcher_main','materialsystem','mathlib','particles','scenefilecache','serverbrowser',
+            'soundemittersystem','studiorender','stub_steam','tier0','tier1','tier2','tier3',
+            'vgui2/matsys_controls','vgui2/src','vgui2/vgui_controls','vgui2/vgui_surfacelib',
+            'vguimatsurface','video','vphysics','vpklib','vstdlib','vtf','togles']
+          miss=[m for m in mods if not os.path.isfile(os.path.join(HY,m,'wscript'))]
+          print("modules missing wscript:",len(miss),miss)
+          if miss: raise SystemExit("MERGE FAILED: wscript lost")
+          print("cstrike15 present:",os.path.isdir(os.path.join(HY,'game','client','cstrike15')))
+          print("panorama present:",os.path.isdir(os.path.join(HY,'panorama')))
+          PY
 
-      - name: Produce structural recon report
+      - name: Prepare NDK r10e + clang11
+        working-directory: hybrid
         run: |
           set -e
-          R=recon_report.txt
-          : > "$R"
-          {
-            echo "===== CS:GO 2019 (FJH03 csgo_legacy) TOP LEVEL ====="
-            ls -la csgo2019 | head -60
-            echo
-            echo "===== CS:GO 2019 src/ DIRS ====="
-            find csgo2019/src -maxdepth 1 -type d | sort
-            echo
-            echo "===== CS:GO 2019 key source hits ====="
-            for kw in cstrike15 client_cstrike15 engine dx9asmtogl2 glmgr keyvalues vpc; do
-              echo "--- $kw ---"
-              find csgo2019/src -iname "*${kw}*" -maxdepth 4 2>/dev/null | head -12
-            done
-            echo
-            echo "===== CS:GO 2019 build files ====="
-            find csgo2019 -maxdepth 4 \( -name wscript -o -name '*.vpc' -o -name 'build*.sh' -o -name '*.sln' \) 2>/dev/null | head -50
-            echo
-            echo "===== CS:GO 2019 lib/ ====="
-            find csgo2019/src/lib -maxdepth 3 -type d 2>/dev/null | head -40
-            echo
-            echo "===== CS:SO (toolchain) TOP LEVEL ====="
-            ls -la csso | head -60
-            echo
-            echo "===== CS:SO wscript android/togles ====="
-            grep -nE 'togles|android|aarch64|x86|DEST_OS' csso/wscript | head -60
-            echo
-            echo "===== CS:SO build scripts ====="
-            ls -la csso/scripts
-            echo
-            echo "===== CS:SO togles files ====="
-            ls csso/togles/linuxwin | head -40
-            echo
-            echo "===== CS:SO game dirs ====="
-            find csso -maxdepth 1 -type d | sort | grep -iE 'client|server|engine|game|togl|public|tier' || true
-          } >> "$R" 2>&1
-          echo "report lines: $(wc -l < "$R")"
-          head -80 "$R"
+          if [ ! -d android-ndk-r10e ]; then
+            wget -q https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
+            unzip -q android-ndk-r10e-linux-x86_64.zip
+          fi
+          if [ ! -d clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04 ]; then
+            wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+            tar -xf clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          fi
+          git clone https://github.com/DMK95/Srceng-mod-launcher/ -b csso 2>/dev/null || true
+          echo "ANDROID_NDK_HOME=$PWD/android-ndk-r10e" >> "$GITHUB_ENV"
+          echo "$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin" >> "$GITHUB_PATH"
+
+      - name: Configure with waifu/waf (python3)
+        working-directory: hybrid
+        run: |
+          set -o pipefail
+          head -3 waf
+          python3 ./waf --version 2>&1 | head -3 || true
+          # wscript 硬编码 game/client、game/server 等模块路径（已换成 CS:GO 的 cstrike15），
+          # 无需 --build-game；--build-games 只影响游戏资源，此处不指定。
+          python3 ./waf configure -T release \
+            --prefix=Srceng-mod-launcher/android \
+            --android=aarch64,host,21 --target=../aarch64 \
+            --enable-opus --togles --disable-warns 2>&1 | tee /tmp/configure.log || true
+          echo "=== configure tail ==="
+          tail -80 /tmp/configure.log
+
+      - name: Build attempt + diagnostics
+        working-directory: hybrid
+        run: |
+          set -o pipefail
+          python3 ./waf install --target=client,server,engine,GameUI,vgui2,vguimatsurface,vstdlib --strip 2>&1 | tee /tmp/build.log || true
+          echo "=== build errors (first 80) ==="
+          grep -iE 'error|fatal|not found|undefined|cannot' /tmp/build.log | head -80 || true
+          echo "=== build tail ==="
+          tail -80 /tmp/build.log
+          echo "=== produced .so ==="
+          find . -name '*.so' -newer wscript 2>/dev/null | head -60 || true
 
       - uses: actions/upload-artifact@v4
         with:
-          name: csgo2019-gles-recon
+          name: csgo-gles-mixed-build
           path: |
-            recon_report.txt
-            csgo2019/README.md
-            csgo2019/PROGRESS.md
-            csgo2019/X64_PORT.md
-            csso/wscript
-            csso/scripts/build-android-aarch64.sh
+            /tmp/configure.log
+            /tmp/build.log
           if-no-files-found: warn
