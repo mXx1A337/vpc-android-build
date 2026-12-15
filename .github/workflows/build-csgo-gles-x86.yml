@@ -52,6 +52,13 @@ jobs:
           miss=[m for m in mods if not os.path.isfile(os.path.join(HY,m,'wscript'))]
           print("modules missing wscript:",len(miss),miss)
           if miss: raise SystemExit("MERGE FAILED")
+          # fix: NDK has no system libbz2; project has utils/bzip2 -> make check optional
+          ws=os.path.join(HY,'wscript')
+          s=open(ws,encoding='latin-1',errors='ignore').read()
+          if "conf.check_cc(lib='bz2', mandatory=True)" in s:
+            s=s.replace("conf.check_cc(lib='bz2', mandatory=True)","conf.check_cc(lib='bz2', mandatory=False)")
+            open(ws,'w',encoding='latin-1').write(s)
+            print("bz2 check -> optional")
           # write x86_64 build script (join lines; avoid multi-line literal for YAML safety)
           script=os.path.join(HY,'scripts','build-android-x86_64.sh')
           lines=[
