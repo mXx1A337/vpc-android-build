@@ -34,10 +34,10 @@ jobs:
         id: root
         run: |
           set -e
-          SRC=$(cd leak/src 2>/dev/null && pwd || cd leak/csgo-2019-source-leak-main 2>/dev/null && pwd)
-          [ -n "$SRC" ] || { echo "::error::source root not found"; exit 1; }
-          echo "SRC=$SRC"
-          echo "src=$SRC" >> "$GITHUB_OUTPUT"
+          SRC="$GITHUB_WORKSPACE/leak/src"
+          if [ ! -d "$SRC" ]; then SRC="$GITHUB_WORKSPACE/leak/csgo-2019-source-leak-main"; fi
+          [ -d "$SRC" ] || { echo "::error::source root not found"; exit 1; }
+          printf 'src=%s\n' "$SRC" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------
       # 2. 组装 ported tree：c19 源 + ToGLES3 渲染文件 + 头文件
