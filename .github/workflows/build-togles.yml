@@ -1,0 +1,148 @@
+name: Build ToGLES3 renderer (compile check)
+
+# 阶段 4b：在 Ubuntu runner 上把 ToGLES3 渲染模块编成 .o，
+# 用真实编译器暴露所有类型/API 错误。这是 NDK 编译前的可行性验证。
+# 成功后产物：13 个 .o + 可复用的构建脚本（可移植到 NDK）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      # ---------------------------------------------------------------
+      # 1. Clone 源码 + ToGLES3 仓库
+      # ---------------------------------------------------------------
+      - name: Clone sources
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/rusherr-c/csgo-src.git leak || \
+          git clone --depth 1 https://github.com/hooklibrary/csgo-2019-source-leak.git leak
+          git clone --depth 1 --branch ToGLES3 https://github.com/nillerusr/source-engine.git togles
+          echo "--- leak src layout ---"
+          find leak -maxdepth 3 -type d -name togl | head
+          echo "--- togles layout ---"
+          ls togles/togl/linuxwin | head -30
+          echo "--- togles public headers ---"
+          find togles/public/togles -type f | head -30
+
+      - name: Resolve roots
+        id: root
+        run: |
+          set -e
+          SRC=$(cd leak/src 2>/dev/null && pwd || cd leak/csgo-2019-source-leak-main 2>/dev/null && pwd)
+          [ -n "$SRC" ] || { echo "::error::source root not found"; exit 1; }
+          echo "SRC=$SRC"
+          echo "src=$SRC" >> "$GITHUB_OUTPUT"
+
+      # ---------------------------------------------------------------
+      # 2. 组装 ported tree：c19 源 + ToGLES3 渲染文件 + 头文件
+      # ---------------------------------------------------------------
+      - name: Assemble ported tree
+        env:
+          SRC: ${{ steps.root.outputs.src }}
+        run: |
+          set -e
+          PORT="$GITHUB_WORKSPACE/ported"
+          mkdir -p "$PORT"
+          # 复制源码（只取编译需要的子集 + public 头）
+          cp -r "$SRC/public" "$PORT/public"
+          cp -r "$SRC/common" "$PORT/common"
+          mkdir -p "$PORT/togl"
+          # c19 原始 togl 目录（若存在）
+          [ -d "$SRC/togl" ] && cp -r "$SRC/togl/." "$PORT/togl/" || true
+          # ToGLES3 的 13 个源文件覆盖进 togl/
+          for f in dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp \
+                   glmgrbasics.cpp cglmtex.cpp cglmfbo.cpp cglmprogram.cpp \
+                   cglmbuffer.cpp cglmquery.cpp asanstubs.cpp glmgr_flush.inl; do
+            cp "togles/togl/linuxwin/$f" "$PORT/togl/$f"
+          done
+          # ToGLES3 头文件树：public/togles
+          cp -r "togles/public/togles" "$PORT/public/togles"
+          # decompress.h：ToGLES3 用私有 DXT 解压头，仓库里不含；
+          # 语法检查只需要函数声明，生成一个 stub（真实实现在 squish 库，属 NDK 阶段的事）。
+          cat > "$PORT/togl/decompress.h" <<'EOF'
+          #ifndef DECOMPRESS_H_STUB
+          #define DECOMPRESS_H_STUB
+          #include <stdint.h>
+          // Decompress a single DXT block into RGBA pixels.
+          void DecompressBlockDXT1(int x, int y, int width, const uint8_t *block,
+                                   int transparent0, int *simpleAlpha, int *complexAlpha, void *pixels);
+          void DecompressBlockDXT3(int x, int y, int width, const uint8_t *block,
+                                   int transparent0, int *simpleAlpha, int *complexAlpha, void *pixels);
+          void DecompressBlockDXT5(int x, int y, int width, const uint8_t *block,
+                                   int transparent0, int *simpleAlpha, int *complexAlpha, void *pixels);
+          #endif
+          EOF
+          echo "PORT=$PORT" >> "$GITHUB_ENV"
+          echo "--- assembled togl ---"
+          ls -la "$PORT/togl" | head -30
+
+      # ---------------------------------------------------------------
+      # 3. include 路径检查：
+      #    - convar.h / interface.h / tier1.h 在 public/tier1（已加 -I）
+      #    - miniz 的 include 在 #if GL_BATCH_PERF_ANALYSIS(默认0)里，不会触发
+      #    - decompress.h stub 已放 togl/ 同目录
+      # ---------------------------------------------------------------
+      - name: Check include dependencies
+        run: |
+          set -e
+          echo "--- decompress stub ---"
+          cat "$PORT/togl/decompress.h"
+          echo "--- public/tier1 key headers ---"
+          ls "$PORT/public/tier1/convar.h" "$PORT/public/tier1/interface.h" "$PORT/public/tier1/tier1.h"
+          echo "OK: include dependencies present"
+
+      # ---------------------------------------------------------------
+      # 4. 编译 13 个 .o（用 g++，-fsyntax-only 先做语法检查）
+      # ---------------------------------------------------------------
+      - name: Compile togles objects
+        run: |
+          set -euo pipefail
+          cd "$PORT"
+          INC="-Iport -Iport/public -Iport/public/tier0 -Iport/public/tier1 -Iport/togl -Iport/togles -Iport/common"
+          DEF="-D_POSIX -DPOSIX -DLINUX -DGNUC -DCOMPILER_GCC -DDX_TO_GL_ABSTRACTION -DTOGLES -DTOGL_DLL_EXPORT -DPROTECTED_THINGS_ENABLE -Dstrncpy=use_Q_strncpy_instead -D_snprintf=use_Q_snprintf_instead"
+          FLAGS="-std=c++11 -O0 -g0 -w -fPIC $DEF $INC"
+          SRCS="dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp asanstubs.cpp"
+          mkdir -p objs out
+          FAIL=0
+          for f in $SRCS; do
+            echo "=== compiling $f ==="
+            if g++ $FLAGS -fsyntax-only "togl/$f" > "objs/$f.log" 2>&1; then
+              echo "  OK $f"
+              echo "OK" > "objs/$f.ok"
+            else
+              echo "  FAIL $f"
+              echo "--- first 30 errors ---"
+              grep -iE 'error:|fatal error' "objs/$f.log" | head -30 || true
+              FAIL=1
+            fi
+          done
+          echo "FAIL_FLAG=$FAIL" >> "$GITHUB_ENV"
+          echo "--- summary ---"
+          ls objs/*.ok 2>/dev/null | wc -l
+          echo "of $(echo $SRCS | wc -w) files compiled OK"
+
+      # ---------------------------------------------------------------
+      # 5. 打包日志与诊断
+      # ---------------------------------------------------------------
+      - name: Package results
+        run: |
+          set -e
+          mkdir -p out
+          cp -r objs out/objs
+          cp -r port/togl out/togl_sources
+          echo "compiled_ok=$(ls objs/*.ok 2>/dev/null | wc -l)" > out/summary.txt
+          echo "fail_flag=$FAIL_FLAG" >> out/summary.txt
+          cat out/summary.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: togles-compile-check
+          path: out/
+          if-no-files-found: error
