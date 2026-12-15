@@ -1,10 +1,7 @@
 name: Build CS:GO 2019 GLES for Android (B-route)
 
-# B 路线主流水线：
-# 1. clone FJH03/cstrike19_src (CS:GO 2019 源码, csgo_legacy)
-# 2. clone CS:SO 的 waf + --togles 安卓工具链作参照
-# 3. 探明源码结构 / 构建可行性，为"把 CS:GO 源码接上 waf"铺路
-# 第一步先做侦察 + 尝试配置，产出诊断报告。
+# B 路线侦察：clone FJH03 CS:GO 源码 + CS:SO waf/togles 工具链，
+# 产出目录结构对比报告（写进 artifact），为"把 CS:GO 源码接上 waf"铺路。
 
 on:
   workflow_dispatch:
@@ -19,40 +16,61 @@ jobs:
         run: |
           set -e
           git clone --depth 1 --branch csgo_legacy https://github.com/FJH03/cstrike19_src.git csgo2019
-          echo "=== top level ==="
-          ls -la csgo2019 | head -50
-          echo "=== src top ==="
-          ls csgo2019/src | head -80 || true
-          echo "=== build markers ==="
-          find csgo2019 -maxdepth 3 \( -name wscript -o -name '*.vpc' -o -name 'build*.sh' \) | head -40 || true
+          echo "cloned csgo2019"
 
       - name: Clone CS:SO waf+togles toolchain reference
         run: |
           set -e
           git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git csso
-          echo "=== csso wscript togles options ==="
-          grep -nE 'togles|android|aarch64|x86' csso/wscript | head -40 || true
-          echo "=== csso build scripts ==="
-          ls csso/scripts
-          echo "=== csso togles dir ==="
-          ls csso/togles/linuxwin | head -30
+          echo "cloned csso"
 
-      - name: Compare source layouts
+      - name: Produce structural recon report
         run: |
-          echo "=== CS:GO 2019 game logic dirs ==="
-          find csgo2019/src -maxdepth 2 -type d | grep -iE 'client|server|engine|togl|game' | head -40 || true
-          echo "=== CS:SO game logic dirs ==="
-          find csso -maxdepth 1 -type d | grep -iE 'client|server|engine|togl|game' | head -40 || true
-          echo "=== key source presence in CS:GO ==="
-          for f in cstrike15 client_cstrike15 engine dx9asmtogl2 glmgr; do
-            echo "-- $f --"
-            find csgo2019/src -iname "*${f}*" | head -10 || true
-          done
+          set -e
+          R=recon_report.txt
+          : > "$R"
+          {
+            echo "===== CS:GO 2019 (FJH03 csgo_legacy) TOP LEVEL ====="
+            ls -la csgo2019 | head -60
+            echo
+            echo "===== CS:GO 2019 src/ DIRS ====="
+            find csgo2019/src -maxdepth 1 -type d | sort
+            echo
+            echo "===== CS:GO 2019 key source hits ====="
+            for kw in cstrike15 client_cstrike15 engine dx9asmtogl2 glmgr keyvalues vpc; do
+              echo "--- $kw ---"
+              find csgo2019/src -iname "*${kw}*" -maxdepth 4 2>/dev/null | head -12
+            done
+            echo
+            echo "===== CS:GO 2019 build files ====="
+            find csgo2019 -maxdepth 4 \( -name wscript -o -name '*.vpc' -o -name 'build*.sh' -o -name '*.sln' \) 2>/dev/null | head -50
+            echo
+            echo "===== CS:GO 2019 lib/ ====="
+            find csgo2019/src/lib -maxdepth 3 -type d 2>/dev/null | head -40
+            echo
+            echo "===== CS:SO (toolchain) TOP LEVEL ====="
+            ls -la csso | head -60
+            echo
+            echo "===== CS:SO wscript android/togles ====="
+            grep -nE 'togles|android|aarch64|x86|DEST_OS' csso/wscript | head -60
+            echo
+            echo "===== CS:SO build scripts ====="
+            ls -la csso/scripts
+            echo
+            echo "===== CS:SO togles files ====="
+            ls csso/togles/linuxwin | head -40
+            echo
+            echo "===== CS:SO game dirs ====="
+            find csso -maxdepth 1 -type d | sort | grep -iE 'client|server|engine|game|togl|public|tier' || true
+          } >> "$R" 2>&1
+          echo "report lines: $(wc -l < "$R")"
+          head -80 "$R"
 
       - uses: actions/upload-artifact@v4
         with:
           name: csgo2019-gles-recon
           path: |
+            recon_report.txt
             csgo2019/README.md
             csgo2019/PROGRESS.md
             csgo2019/X64_PORT.md
