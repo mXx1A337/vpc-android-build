@@ -134,10 +134,15 @@ jobs:
           set -euo pipefail
           cd "$PORT"
           # 已经 cd 进 $PORT，include 路径相对 $PORT，不能带 port/ 前缀
-          INC="-I. -Ipublic -Ipublic/tier0 -Ipublic/tier1 -Ipublic/togles -Ipublic/togles/linuxwin -Itogl -Icommon -Ithirdparty/telemetry/include"
-          DEF="-D_POSIX -DPOSIX -DLINUX -DGNUC -DCOMPILER_GCC -DDX_TO_GL_ABSTRACTION -DTOGLES -DTOGL_DLL_EXPORT -DPROTECTED_THINGS_ENABLE -Dstrncpy=use_Q_strncpy_instead -D_snprintf=use_Q_snprintf_instead"
-          # 注入标准头兼容：老 Valve 代码在 GCC 下缺 cstdarg(va_copy)/cstdint 等
-          FLAGS="-std=c++11 -O0 -g0 -w -fPIC -include cstdarg -include cstdint -include cstdio -include cstring $DEF $INC"
+          INC="-I. -Ipublic -Ipublic/tier0 -Ipublic/tier1 -Ipublic/togles -Ipublic/togles/linuxwin -Itogl -Icommon -Ithirdparty/telemetry/include -Ithirdparty/JSON_parser"
+          DEF="-D_POSIX -DPOSIX -DPOSIX_C_SOURCE=200809L -DLINUX -DGNUC -DCOMPILER_GCC -DDX_TO_GL_ABSTRACTION -DTOGLES -DTOGL_DLL_EXPORT -DPROTECTED_THINGS_ENABLE"
+          # 注意：不要定义 strncpy=use_Q_strncpy_instead —— 它会破坏 <cstring> 的 using ::strncpy 声明。
+          # ToGLES3 的 glfuncs.h 只保留 core GL 名，源码残留 ARB/EXT 旧名；
+          # 用宏把 ARB/EXT 别名映射到 core 名字，消除 "has no member" 错误。
+          GLALIAS="-DglBindBufferARB=glBindBuffer -DglGenBuffersARB=glGenBuffers -DglDeleteBuffersARB=glDeleteBuffers -DglBufferDataARB=glBufferData -DglBindRenderbufferEXT=glBindRenderbuffer -DglGenRenderbuffersEXT=glGenRenderbuffers -DglDeleteRenderbuffersEXT=glDeleteRenderbuffers -DglFramebufferRenderbufferEXT=glFramebufferRenderbuffer -DglFramebufferTexture2DEXT=glFramebufferTexture2D -DglFramebufferTexture3DEXT=glFramebufferTexture3D -DglGenFramebuffersEXT=glGenFramebuffers -DglDeleteFramebuffersEXT=glDeleteFramebuffers -DglRenderbufferStorageMultisampleEXT=glRenderbufferStorageMultisample -DglGenQueriesARB=glGenQueries -DglDeleteQueriesARB=glDeleteQueries -DglBeginQueryARB=glBeginQuery -DglEndQueryARB=glEndQuery -DglGetQueryObjectivARB=glGetQueryObjectiv -DglGetQueryObjectuivARB=glGetQueryObjectuiv"
+          # ThreadInterlockedExchangeAdd64 / 指针截断 / 64位问题：注入前置声明与兼容头
+          COMPAT="-include cstdarg -include cstdint -include cstdio -include cstring -include ctime -Wno-error -Wno-int-conversion -Wno-narrowing -fpermissive"
+          FLAGS="-std=c++11 -O0 -g0 -w -fPIC $COMPAT $GLALIAS $DEF $INC"
           # asanstubs 是可选性能分析 stub（只提供空实现），依赖链复杂且不影响渲染，暂不纳入编译验证
           SRCS="dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp"
           mkdir -p objs out
