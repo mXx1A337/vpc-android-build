@@ -56,6 +56,13 @@ jobs:
           miss=[m for m in mods if not os.path.isfile(os.path.join(HY,m,'wscript'))]
           print("modules missing wscript:",len(miss),miss)
           if miss: raise SystemExit("MERGE FAILED: wscript lost")
+          # fix: NDK has no system libbz2; project has utils/bzip2 -> make check optional
+          ws=os.path.join(HY,'wscript')
+          s=open(ws,encoding='latin-1',errors='ignore').read()
+          if "conf.check_cc(lib='bz2', mandatory=True)" in s:
+            s=s.replace("conf.check_cc(lib='bz2', mandatory=True)","conf.check_cc(lib='bz2', mandatory=False)")
+            open(ws,'w',encoding='latin-1').write(s)
+            print("bz2 check -> optional")
           print("cstrike15 present:",os.path.isdir(os.path.join(HY,'game','client','cstrike15')))
           print("panorama present:",os.path.isdir(os.path.join(HY,'panorama')))
           PY
@@ -91,22 +98,27 @@ jobs:
           echo "=== configure tail ==="
           tail -80 /tmp/configure.log
 
-      - name: Build attempt + diagnostics
+      - name: Build all (live log, bounded)
         working-directory: hybrid
         run: |
-          set -o pipefail
-          python3 ./waf install --target=client,server,engine,GameUI,vgui2,vguimatsurface,vstdlib --strip 2>&1 | tee /tmp/build.log || true
-          echo "=== build errors (first 80) ==="
-          grep -iE 'error|fatal|not found|undefined|cannot' /tmp/build.log | head -80 || true
-          echo "=== build tail ==="
-          tail -80 /tmp/build.log
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
+          # 日志实时输出到 Actions；timeout 主动收尾，避免 runner 回收导致日志丢失
+          set +e
+          timeout 1800 python3 ./waf build -j4 2>&1 | tee /tmp/build.log
+          echo "BUILD_EXIT=${PIPESTATUS[0]}"
+          set -e
+          echo "=== errors (first 150) ==="
+          grep -iE 'error:|fatal error|not found|undefined reference|cannot find' /tmp/build.log | head -150 || true
+          echo "=== tail ==="
+          tail -60 /tmp/build.log
           echo "=== produced .so ==="
-          find . -name '*.so' -newer wscript 2>/dev/null | head -60 || true
+          find . -path '*arm64-v8a*' -name '*.so' 2>/dev/null | head -60 || true
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: csgo-gles-mixed-build
           path: |
             /tmp/configure.log
             /tmp/build.log
-          if-no-files-found: warn
