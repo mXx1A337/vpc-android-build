@@ -121,7 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PORT"
-          INC="-Iport -Iport/public -Iport/public/tier0 -Iport/public/tier1 -Iport/togl -Iport/togles -Iport/common"
+          # 已经 cd 进 $PORT，include 路径相对 $PORT，不能带 port/ 前缀
+          INC="-I. -Ipublic -Ipublic/tier0 -Ipublic/tier1 -Ipublic/togles -Ipublic/togles/linuxwin -Itogl -Icommon"
           DEF="-D_POSIX -DPOSIX -DLINUX -DGNUC -DCOMPILER_GCC -DDX_TO_GL_ABSTRACTION -DTOGLES -DTOGL_DLL_EXPORT -DPROTECTED_THINGS_ENABLE -Dstrncpy=use_Q_strncpy_instead -D_snprintf=use_Q_snprintf_instead"
           FLAGS="-std=c++11 -O0 -g0 -w -fPIC $DEF $INC"
           SRCS="dx9asmtogl2.cpp dxabstract.cpp glentrypoints.cpp glmgr.cpp glmgrbasics.cpp cglmtex.cpp cglmfbo.cpp cglmprogram.cpp cglmbuffer.cpp cglmquery.cpp asanstubs.cpp"
