@@ -298,15 +298,19 @@ jobs:
         run: |
           set -o pipefail
           cd "$SRCROOT"
-          BIN="$VPCDIR/obj/Linux/release/vpc"
+          # VPCDIR 是相对路径（leak/src/utils/vpc），cd 到 SRCROOT 后会失效；
+          # SRCROOT 已是绝对路径，用它拼出绝对 BIN 路径。
+          BIN="$SRCROOT/utils/vpc/obj/Linux/release/vpc"
+          echo "BIN=$BIN"
+          [ -x "$BIN" ] || { echo "::warning::vpc binary not found at $BIN"; }
 
           echo "=== Step A: minimal smoke project (validate generator path) ==="
-          mkdir -p _vpc_smoke
-          cat > _vpc_smoke/smoke.vpc <<'EOF'
+          # VPC 在 cwd 与 vpc_scripts 下找 +project；把最小工程直接放源码根
+          cat > "$SRCROOT/smoke.vpc" <<'EOF'
           $Project "smoke"
           $File "dummy.cpp"
           EOF
-          echo 'int main(){return 0;}' > _vpc_smoke/dummy.cpp
+          echo 'int main(){return 0;}' > "$SRCROOT/dummy.cpp"
           "$BIN" +smoke /androidarm64 /nop4add 2>&1 | tee /tmp/vpc-smoke.log || true
           echo "--- smoke generated files ---"
           find "$SRCROOT" -name '*.androidproj' | head -20 || true
