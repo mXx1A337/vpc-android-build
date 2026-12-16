@@ -1,0 +1,75 @@
+name: CS:GO GLES build DIAGNOSTIC (raw output)
+
+# 最小诊断 workflow：移除所有 timeout/tee/stdbuf/--targets，
+# 让 GitHub Actions 原始捕获 waf 输出，配合 job-level timeout-minutes。
+# 目的：一次性看清 waf build 到底卡在哪、有没有真实编译错误。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Clone sources
+        run: |
+          set -e
+          git clone --recurse-submodules --depth 1 https://github.com/PowerSiderS/csso-android.git base
+          git clone --depth 1 --branch csgo_legacy https://github.com/FJH03/cstrike19_src.git csgo2019
+
+      - name: Merge (preserve wscript)
+        run: |
+          set -e
+          python3 - <<'PY'
+          import os, shutil
+          CSGO="csgo2019/src"; BASE="base"; HY="hybrid"
+          KEEP_DIRS={"togles","scripts","app","gameui","linux","linux_sdk","networksystem",
+            "replay","sdklauncher","sfmobjects","sourcevr","stub_steam","unicode",
+            "unittests","video","vphysics",".github",".vscode","ivp","thirdparty"}
+          SRC_EXT={".cpp",".h",".hpp",".inl",".c",".cc",".inc",".vpc",".txt",".res",
+            ".kv",".vmt",".vdf",".proto",".fxc",".asm",".s"}
+          shutil.copytree(BASE, HY)
+          for root,dirs,files in os.walk(CSGO):
+            rel=os.path.relpath(root,CSGO); top=rel.split(os.sep)[0]
+            if top in KEEP_DIRS:
+              dirs[:]=[]; continue
+            dst_dir=os.path.join(HY,rel); os.makedirs(dst_dir,exist_ok=True)
+            for f in files:
+              if os.path.splitext(f)[1].lower() in SRC_EXT:
+                shutil.copy2(os.path.join(root,f), os.path.join(dst_dir,f))
+          # bz2 optional
+          ws=os.path.join(HY,'wscript'); s=open(ws,encoding='latin-1',errors='ignore').read()
+          s=s.replace("conf.check_cc(lib='bz2', mandatory=True)","conf.check_cc(lib='bz2', mandatory=False)")
+          open(ws,'w',encoding='latin-1').write(s)
+          print("merge done")
+          PY
+
+      - name: Prepare toolchain
+        working-directory: hybrid
+        run: |
+          set -e
+          wget -q https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
+          unzip -q android-ndk-r10e-linux-x86_64.zip
+          wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          tar -xf clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          git clone https://github.com/DMK95/Srceng-mod-launcher/ -b csso 2>/dev/null || true
+
+      - name: Configure
+        working-directory: hybrid
+        run: |
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
+          python3 ./waf configure -T release \
+            --prefix=Srceng-mod-launcher/android \
+            --android=aarch64,host,21 --target=../aarch64 \
+            --enable-opus --togles --disable-warns
+
+      - name: Build tier0 (RAW, no pipe/timeout/stdbuf)
+        working-directory: hybrid
+        run: |
+          export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
+          export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
+          echo "=== BEGIN WAF BUILD ==="
+          python3 -u ./waf build -j1 -v
+          echo "=== END WAF BUILD (exit $?) ==="
