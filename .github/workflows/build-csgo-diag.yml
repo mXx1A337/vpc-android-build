@@ -1,14 +1,13 @@
-name: CS:GO GLES build DIAGNOSTIC (faulthandler stack dump)
+name: FAULT-DIAG stack dump CSGO GLES
 
-# 终极诊断：用 Python faulthandler 定时 dump waf build 的调用栈，
-# 直接定位 waf build 零输出卡死在哪一行代码。
-# 90 秒后第一次 dump，每 90 秒重复。job 20 分钟超时。
+# 用 faulthandler 每 90 秒 dump waf build 的 Python 调用栈，定位零输出卡死点。
+# 全新文件名，避免和旧 workflow 混淆。
 
 on:
   workflow_dispatch:
 
 jobs:
-  diag:
+  faultdiag:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -64,22 +63,21 @@ jobs:
             --android=aarch64,host,21 --target=../aarch64 \
             --enable-opus --togles --disable-warns
 
-      - name: Build with faulthandler stack dump
+      - name: FAULTDIAG build (stack dump every 90s)
         working-directory: hybrid
         run: |
           export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
           export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
-          cat > /tmp/waf_wrapper.py <<'PYEOF'
-          import faulthandler, runpy, sys, os
+          cat > waf_fault.py <<'PYEOF'
+          import faulthandler, runpy, sys
           faulthandler.dump_traceback_later(90, repeat=True, file=sys.stderr)
-          sys.stderr.write("[WRAPPER] waf build started; stack dump every 90s\\n")
+          sys.stderr.write("[FAULTDIAG] waf build started; stack dump every 90s\n")
           sys.stderr.flush()
           try:
             runpy.run_path("waf", run_name="__main__")
           finally:
             faulthandler.cancel_dump_traceback_later()
           PYEOF
-          echo "=== BEGIN WAF BUILD (faulthandler 90s) ==="
-          # waf 从 sys.argv[1:] 读命令；把 build 参数传给 wrapper
-          python3 -u /tmp/waf_wrapper.py build -j1 -v 2>&1
-          echo "=== END (exit $?) ==="
+          echo "=== FAULTDIAG BEGIN ==="
+          python3 -u waf_fault.py build -j1 -v 2>&1
+          echo "=== FAULTDIAG END ==="
