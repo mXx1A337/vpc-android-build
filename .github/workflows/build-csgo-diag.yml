@@ -1,8 +1,8 @@
-name: CS:GO GLES build DIAGNOSTIC (raw output)
+name: CS:GO GLES build DIAGNOSTIC (faulthandler stack dump)
 
-# 最小诊断 workflow：移除所有 timeout/tee/stdbuf/--targets，
-# 让 GitHub Actions 原始捕获 waf 输出，配合 job-level timeout-minutes。
-# 目的：一次性看清 waf build 到底卡在哪、有没有真实编译错误。
+# 终极诊断：用 Python faulthandler 定时 dump waf build 的调用栈，
+# 直接定位 waf build 零输出卡死在哪一行代码。
+# 90 秒后第一次 dump，每 90 秒重复。job 20 分钟超时。
 
 on:
   workflow_dispatch:
@@ -38,7 +38,6 @@ jobs:
             for f in files:
               if os.path.splitext(f)[1].lower() in SRC_EXT:
                 shutil.copy2(os.path.join(root,f), os.path.join(dst_dir,f))
-          # bz2 optional
           ws=os.path.join(HY,'wscript'); s=open(ws,encoding='latin-1',errors='ignore').read()
           s=s.replace("conf.check_cc(lib='bz2', mandatory=True)","conf.check_cc(lib='bz2', mandatory=False)")
           open(ws,'w',encoding='latin-1').write(s)
@@ -65,11 +64,22 @@ jobs:
             --android=aarch64,host,21 --target=../aarch64 \
             --enable-opus --togles --disable-warns
 
-      - name: Build tier0 (RAW, no pipe/timeout/stdbuf)
+      - name: Build with faulthandler stack dump
         working-directory: hybrid
         run: |
           export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
           export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
-          echo "=== BEGIN WAF BUILD ==="
-          python3 -u ./waf build -j1 -v
-          echo "=== END WAF BUILD (exit $?) ==="
+          cat > /tmp/waf_wrapper.py <<'PYEOF'
+          import faulthandler, runpy, sys, os
+          faulthandler.dump_traceback_later(90, repeat=True, file=sys.stderr)
+          sys.stderr.write("[WRAPPER] waf build started; stack dump every 90s\\n")
+          sys.stderr.flush()
+          try:
+            runpy.run_path("waf", run_name="__main__")
+          finally:
+            faulthandler.cancel_dump_traceback_later()
+          PYEOF
+          echo "=== BEGIN WAF BUILD (faulthandler 90s) ==="
+          # waf 从 sys.argv[1:] 读命令；把 build 参数传给 wrapper
+          python3 -u /tmp/waf_wrapper.py build -j1 -v 2>&1
+          echo "=== END (exit $?) ==="
