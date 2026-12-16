@@ -63,6 +63,14 @@ jobs:
             s=s.replace("conf.check_cc(lib='bz2', mandatory=True)","conf.check_cc(lib='bz2', mandatory=False)")
             open(ws,'w',encoding='latin-1').write(s)
             print("bz2 check -> optional")
+          # CRITICAL FIX: vpc_parser.compute_statement infinite loop (faulthandler-confirmed)
+          vp=os.path.join(HY,'scripts','waifulib','vpc_parser.py')
+          v=open(vp,encoding='latin-1',errors='ignore').read()
+          old='while pos < len(statement):\n\t\tfor token in token_list:\n\t\t\tr = token.search(statement, pos)\n\t\t\tif r and r.start() == pos:\n\t\t\t\tl += [r.group(0)]\n\t\t\t\tpos = r.end()'
+          new='while pos < len(statement):\n\t\tmatched = False\n\t\tfor token in token_list:\n\t\t\tr = token.search(statement, pos)\n\t\t\tif r and r.start() == pos:\n\t\t\t\tl += [r.group(0)]\n\t\t\t\tpos = r.end()\n\t\t\t\tmatched = True\n\t\tif not matched:\n\t\t\tpos += 1  # PATCH: avoid infinite loop'
+          if old in v:
+            v=v.replace(old,new,1); open(vp,'w',encoding='latin-1').write(v); print("vpc_parser loop fixed")
+          else: print("WARNING: vpc_parser loop pattern not found")
           print("cstrike15 present:",os.path.isdir(os.path.join(HY,'game','client','cstrike15')))
           print("panorama present:",os.path.isdir(os.path.join(HY,'panorama')))
           PY
