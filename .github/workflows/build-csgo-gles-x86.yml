@@ -105,21 +105,23 @@ jobs:
           echo "=== configure tail ==="
           tail -80 /tmp/configure-x86.log
 
-      - name: Build tier0 (fast single-module probe)
+      - name: Build tier0 (unbuffered diagnostic)
         working-directory: hybrid
         run: |
           export ANDROID_NDK_HOME=$PWD/android-ndk-r10e
           export PATH="$PWD/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-16.04/bin:$PATH"
-          # 先只编底层小模块 tier0，几分钟内出结果，快速暴露源码/工具链问题。
-          # -p 显示进度；--targets=tier0（waf build --help 确认合法）。
+          export PYTHONUNBUFFERED=1
+          # 无缓冲输出；不用 -p(无TTY下会卡)；-v 显示详细命令；5分钟超时足够诊断
           set +e
-          timeout 1200 python3 ./waf build -j4 -p --targets=tier0 2>&1 | tee /tmp/build-x86.log
+          stdbuf -oL -eL timeout 300 python3 -u ./waf build -j4 -v --targets=tier0 2>&1 | tee /tmp/build-x86.log
           echo "BUILD_EXIT=${PIPESTATUS[0]}"
           set -e
+          echo "=== log size ==="
+          wc -l /tmp/build-x86.log
           echo "=== errors (first 150) ==="
           grep -iE 'error:|fatal error|not found|undefined reference|cannot find' /tmp/build-x86.log | head -150 || true
           echo "=== tail ==="
-          tail -60 /tmp/build-x86.log
+          tail -80 /tmp/build-x86.log
           echo "=== tier0 .so ==="
           find . -path '*x86_64*' -name '*.so' 2>/dev/null | grep -i tier0 | head -20 || true
 
