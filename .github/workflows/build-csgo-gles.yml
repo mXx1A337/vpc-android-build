@@ -67,9 +67,13 @@ jobs:
           vp=os.path.join(HY,'scripts','waifulib','vpc_parser.py')
           v=open(vp,encoding='latin-1',errors='ignore').read()
           old='while pos < len(statement):\n\t\tfor token in token_list:\n\t\t\tr = token.search(statement, pos)\n\t\t\tif r and r.start() == pos:\n\t\t\t\tl += [r.group(0)]\n\t\t\t\tpos = r.end()'
-          new='while pos < len(statement):\n\t\tmatched = False\n\t\tfor token in token_list:\n\t\t\tr = token.search(statement, pos)\n\t\t\tif r and r.start() == pos:\n\t\t\t\tl += [r.group(0)]\n\t\t\t\tpos = r.end()\n\t\t\t\tmatched = True\n\t\tif not matched:\n\t\t\tpos += 1  # PATCH: avoid infinite loop'
+          # FINAL fix (locally reproduced+verified): token.match + require r.end()>pos
+          # (empty-match was the real infinite-loop cause), + matched fallback.
+          new='while pos < len(statement):\n\t\tmatched = False\n\t\tfor token in token_list:\n\t\t\tr = token.match(statement, pos)\n\t\t\tif r and r.end() > pos:\n\t\t\t\tl += [r.group(0)]\n\t\t\t\tpos = r.end()\n\t\t\t\tmatched = True\n\t\t\t\tbreak\n\t\tif not matched:\n\t\t\tpos += 1'
           if old in v:
-            v=v.replace(old,new,1); open(vp,'w',encoding='latin-1').write(v); print("vpc_parser loop fixed")
+            v=v.replace(old,new,1); open(vp,'w',encoding='latin-1').write(v); print("vpc_parser loop fixed (final)")
+          elif "r.end() > pos" in v:
+            print("vpc_parser loop already fixed")
           else: print("WARNING: vpc_parser loop pattern not found")
           print("cstrike15 present:",os.path.isdir(os.path.join(HY,'game','client','cstrike15')))
           print("panorama present:",os.path.isdir(os.path.join(HY,'panorama')))
